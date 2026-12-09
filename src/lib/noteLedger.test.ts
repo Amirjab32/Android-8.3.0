@@ -7,16 +7,22 @@ import {
   ROOT_SORT_MODE_STORAGE_KEY,
   aggregateFolderDebts,
   aggregateFolderLedgers,
+  applyAmountCommaBackspace,
   buildLedgerRowsWithBalance,
   computeDebtSummary,
   computeLedgerRunningBalances,
   computeLedgerSummary,
+  countMeaningfulAmountCharsBefore,
   evaluateAmountExpression,
   extractLedgerItemTime,
+  formatAmountInputLive,
   formatToman,
+  getAmountCaretIndexForCount,
   getEffectiveNoteSortMode,
   getRootNotesSortMode,
+  normalizeJalaliDatesInTitle,
   normalizeNoteType,
+  parseAmountExpression,
   parseJalaliDateFromTitle,
   parseJalaliDateInput,
   resolveLedgerItemDate,
@@ -24,7 +30,7 @@ import {
   sortLedgerItemsChronologically,
   sortNotes,
 } from "./noteLedger";
-import { getGregorianToday, jalaliToGregorian } from "./shamsi";
+import { getGregorianToday, jalaliToGregorian, toPersianDigits } from "./shamsi";
 import { NoteStore, exportDatabase, importDatabase, type Note, type NoteFolder, type NoteLedgerItem } from "./store";
 import { buildMergedDatabase } from "./sync";
 
@@ -841,4 +847,92 @@ test("NoteStore, export/import, and sync merge preserve per-row entry_date", () 
   assert.equal(mergedNote?.history?.[0].ledger_items?.[0].entry_date, "2026-12-04");
 });
 
+test("formatAmountInputLive formats English, Persian, and Arabic digits and math expressions with 3-digit commas", () => {
+  assert.equal(formatAmountInputLive(""), "");
+  assert.equal(formatAmountInputLive("2500000"), "2,500,000");
+  assert.equal(formatAmountInputLive("۲۵۰۰۰۰۰"), "2,500,000");
+  assert.equal(formatAmountInputLive("٢٥٠٠٠٠٠"), "2,500,000");
+  assert.equal(formatAmountInputLive("۱٬۵۰۰٬۰۰۰"), "1,500,000");
+  assert.equal(formatAmountInputLive("1,500,,000 "), "1,500,000");
+  assert.equal(formatAmountInputLive("  12 000  "), "12,000");
+  assert.equal(formatAmountInputLive("3*150000"), "3*150,000");
+  assert.equal(formatAmountInputLive("۳ × ۱۵۰٬۰۰۰ + ۲۰۰۰۰"), "3*150,000+20,000");
+  assert.equal(formatAmountInputLive("(100000+50000)*2"), "(100,000+50,000)*2");
+  assert.equal(formatAmountInputLive("1250000.75"), "1,250,000.75");
+  assert.equal(formatAmountInputLive("abc1200xyz"), "1,200");
+});
+
+test("parseAmountExpression parses comma-formatted plain numbers, Persian/Arabic digits, and math expressions", () => {
+  assert.equal(parseAmountExpression("2,500,000"), 2500000);
+  assert.equal(parseAmountExpression("۲,۵۰۰,۰۰۰"), 2500000);
+  assert.equal(parseAmountExpression("١٬٥٠٠٬٠٠٠"), 1500000);
+  assert.equal(parseAmountExpression("3*150,000"), 450000);
+  assert.equal(parseAmountExpression(" 1,200,000 + 350,000 "), 1550000);
+  assert.equal(parseAmountExpression("(100,000 + 50,000) * 2"), 300000);
+  assert.equal(parseAmountExpression("3*150,000"), evaluateAmountExpression("3*150,000"));
+});
+
+test("amount caret tracking and Backspace-after-comma preserve cursor position accurately", () => {
+  // Typing '2' after '1,5' in '1,500,000' -> '1,5200,000' with caret at 4 -> formatted '15,200,000' with caret at 4 ('15,2|00,000')
+  const rawAfterInsert = "1,5200,000";
+  const meaningful = countMeaningfulAmountCharsBefore(rawAfterInsert, 4);
+  assert.equal(meaningful, 3);
+  const formatted = formatAmountInputLive(rawAfterInsert);
+  assert.equal(formatted, "15,200,000");
+  assert.equal(getAmountCaretIndexForCount(formatted, meaningful), 4);
+
+  // Backspace right after comma in '1,|500,000' (sel=2) deletes '1' -> '|500,000' (caret=0)
+  assert.deepEqual(applyAmountCommaBackspace("1,500,000", 2, 2), {
+    nextValue: "500,000",
+    nextCaret: 0,
+  });
+
+  // Backspace right after comma in '12,345,|678' (sel=7) deletes '5' -> '1,234|,678' (caret=5)
+  assert.deepEqual(applyAmountCommaBackspace("12,345,678", 7, 7), {
+    nextValue: "1,234,678",
+    nextCaret: 5,
+  });
+
+  // Backspace not right after comma returns null so native input handles it
+  assert.equal(applyAmountCommaBackspace("1,500,000", 3, 3), null);
+});
+
+test("normalizeJalaliDatesInTitle converts only digits inside Jalali date segments while preserving non-date numbers", () => {
+  assert.equal(
+    normalizeJalaliDatesInTitle("۱۴۰۵/۰۹/17 گزارش HSK 1"),
+    "۱۴۰۵/۰۹/۱۷ گزارش HSK 1"
+  );
+  assert.equal(
+    normalizeJalaliDatesInTitle("1405/9/8 مرور لغات 504"),
+    "۱۴۰۵/۹/۸ مرور لغات 504"
+  );
+  assert.equal(
+    normalizeJalaliDatesInTitle("١٤٠٥-٠٩-١٧ HSK 2"),
+    "۱۴۰۵-۰۹-۱۷ HSK 2"
+  );
+  assert.equal(
+    normalizeJalaliDatesInTitle("گزارش ۱۳99/12 و 1405/09/1"),
+    "گزارش ۱۳۹۹/۱۲ و ۱۴۰۵/۰۹/۱"
+  );
+  // Non-date numbers and Gregorian years stay untouched
+  assert.equal(normalizeJalaliDatesInTitle("HSK 1 - درس 12 و 504"), "HSK 1 - درس 12 و 504");
+  assert.equal(normalizeJalaliDatesInTitle("2026/12/08 گزارش"), "2026/12/08 گزارش");
+  assert.equal(normalizeJalaliDatesInTitle(""), "");
+});
+
+test("toPersianDigits and parseJalaliDateInput handle English, Persian, and Arabic-Indic digits seamlessly", () => {
+  assert.equal(toPersianDigits("1405/09/17"), "۱۴۰۵/۰۹/۱۷");
+  assert.equal(toPersianDigits("١٤٠٥/٠٩/١٧"), "۱۴۰۵/۰۹/۱۷");
+  assert.equal(toPersianDigits("۱۴۰۵/۰۹/17"), "۱۴۰۵/۰۹/۱۷");
+
+  const refToday = jalaliToGregorian(1405, 9, 17);
+  assert.deepEqual(parseJalaliDateInput("١٤٠٥/٠٩/١٥", refToday), {
+    gregDate: jalaliToGregorian(1405, 9, 15),
+    error: null,
+  });
+  assert.deepEqual(parseJalaliDateInput("1405/09/۱۵", refToday), {
+    gregDate: jalaliToGregorian(1405, 9, 15),
+    error: null,
+  });
+});
 

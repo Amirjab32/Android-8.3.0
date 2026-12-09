@@ -69,9 +69,12 @@ export function jalaliToGregorian(jy: number, jm: number, jd: number): string {
   return `${gy}-${pad(gm)}-${pad(day)}`;
 }
 
+const PERSIAN_DIGITS = ["۰", "۱", "۲", "۳", "۴", "۵", "۶", "۷", "۸", "۹"];
+
 export function toPersianDigits(input: string | number): string {
-  const persianDigits = ["۰", "۱", "۲", "۳", "۴", "۵", "۶", "۷", "۸", "۹"];
-  return String(input).replace(/[0-9]/g, (d) => persianDigits[parseInt(d)]);
+  return String(input)
+    .replace(/[0-9]/g, (d) => PERSIAN_DIGITS[Number(d)])
+    .replace(/[٠-٩]/g, (d) => PERSIAN_DIGITS[d.charCodeAt(0) - 0x0660]);
 }
 
 export const MONTH_NAMES = [

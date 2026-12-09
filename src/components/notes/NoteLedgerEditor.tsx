@@ -13,13 +13,18 @@ import {
 } from "lucide-react";
 import { NoteLedgerItem, confirmAndDelete } from "@/lib/store";
 import {
+  applyAmountCommaBackspace,
   buildLedgerRowsWithBalance,
   computeDebtSummary,
   computeLedgerSummary,
-  evaluateAmountExpression,
+  countMeaningfulAmountCharsBefore,
   extractLedgerItemTime,
+  formatAmountInputLive,
   formatToman,
   formatTomanNumber,
+  getAmountCaretIndexForCount,
+  normalizeJalaliDatesInTitle,
+  parseAmountExpression,
   parseJalaliDateFromTitle,
   parseJalaliDateInput,
   sortLedgerItemsChronologically,
@@ -113,7 +118,10 @@ export default function NoteLedgerEditor({
   } | null>(null);
 
   const descInputRef = useRef<HTMLInputElement>(null);
+  const newAmountInputRef = useRef<HTMLInputElement>(null);
+  const inlineAmountInputRef = useRef<HTMLInputElement>(null);
   const inlineDateInputRef = useRef<HTMLInputElement>(null);
+  const quickAddDateInputRef = useRef<HTMLInputElement>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -154,13 +162,24 @@ export default function NoteLedgerEditor({
   const evaluatedPreview = useMemo(() => {
     const trimmed = newAmountRaw.trim();
     if (!trimmed) return null;
-    const val = evaluateAmountExpression(trimmed);
+    const val = parseAmountExpression(trimmed);
     const hasOperator = /[+\-*/×÷]/.test(trimmed);
     if (val !== null && hasOperator) {
       return val;
     }
     return null;
   }, [newAmountRaw]);
+
+  const inlineEvaluatedPreview = useMemo(() => {
+    const trimmed = editingAmountText.trim();
+    if (!trimmed) return null;
+    const val = parseAmountExpression(trimmed);
+    const hasOperator = /[+\-*/×÷]/.test(trimmed);
+    if (val !== null && hasOperator) {
+      return val;
+    }
+    return null;
+  }, [editingAmountText]);
 
   const quickAddPickerValue = useMemo(() => {
     if (!newDateRaw.trim()) return "";
@@ -195,9 +214,9 @@ export default function NoteLedgerEditor({
       return;
     }
 
-    const parsedAmount = evaluateAmountExpression(newAmountRaw);
+    const parsedAmount = parseAmountExpression(newAmountRaw);
     if (parsedAmount === null) {
-      setEntryError("مبلغ معتبر وارد کنید (مثلاً ۱۵۰۰۰۰ یا 3*150000)");
+      setEntryError("مبلغ معتبر وارد کنید (مثلاً ۱۵۰,۰۰۰ یا 3*150,000)");
       return;
     }
 
@@ -286,7 +305,7 @@ export default function NoteLedgerEditor({
 
   const commitInlineAmount = (item: NoteLedgerItem) => {
     if (editingAmountId !== item.id) return;
-    const parsed = evaluateAmountExpression(editingAmountText);
+    const parsed = parseAmountExpression(editingAmountText);
     setEditingAmountId(null);
     setEditingAmountText("");
     if (parsed !== null && parsed !== item.amount) {
@@ -294,6 +313,93 @@ export default function NoteLedgerEditor({
         it.id === item.id ? { ...it, amount: parsed } : it
       );
       onItemsChangeImmediate(nextItems);
+    }
+  };
+
+  const handleNewAmountChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = e.target.value;
+    const rawCaret = e.target.selectionStart ?? raw.length;
+    const meaningfulCount = countMeaningfulAmountCharsBefore(raw, rawCaret);
+    const formatted = formatAmountInputLive(raw);
+    const nextCaret = getAmountCaretIndexForCount(formatted, meaningfulCount);
+
+    setNewAmountRaw(formatted);
+    if (entryError) setEntryError(null);
+
+    requestAnimationFrame(() => {
+      const input = newAmountInputRef.current;
+      if (input && document.activeElement === input) {
+        input.setSelectionRange(nextCaret, nextCaret);
+      }
+    });
+  };
+
+  const handleNewAmountKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== "Backspace") return;
+    const input = e.currentTarget;
+    const selStart = input.selectionStart ?? 0;
+    const selEnd = input.selectionEnd ?? selStart;
+    const handled = applyAmountCommaBackspace(newAmountRaw, selStart, selEnd);
+    if (!handled) return;
+
+    e.preventDefault();
+    setNewAmountRaw(handled.nextValue);
+    if (entryError) setEntryError(null);
+    requestAnimationFrame(() => {
+      const target = newAmountInputRef.current;
+      if (target && document.activeElement === target) {
+        target.setSelectionRange(handled.nextCaret, handled.nextCaret);
+      }
+    });
+  };
+
+  const handleInlineAmountChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = e.target.value;
+    const rawCaret = e.target.selectionStart ?? raw.length;
+    const meaningfulCount = countMeaningfulAmountCharsBefore(raw, rawCaret);
+    const formatted = formatAmountInputLive(raw);
+    const nextCaret = getAmountCaretIndexForCount(formatted, meaningfulCount);
+
+    setEditingAmountText(formatted);
+
+    requestAnimationFrame(() => {
+      const input = inlineAmountInputRef.current;
+      if (input && document.activeElement === input) {
+        input.setSelectionRange(nextCaret, nextCaret);
+      }
+    });
+  };
+
+  const handleInlineAmountKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    item: NoteLedgerItem
+  ) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commitInlineAmount(item);
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setEditingAmountId(null);
+      setEditingAmountText("");
+      return;
+    }
+    if (e.key === "Backspace") {
+      const input = e.currentTarget;
+      const selStart = input.selectionStart ?? 0;
+      const selEnd = input.selectionEnd ?? selStart;
+      const handled = applyAmountCommaBackspace(editingAmountText, selStart, selEnd);
+      if (handled) {
+        e.preventDefault();
+        setEditingAmountText(handled.nextValue);
+        requestAnimationFrame(() => {
+          const target = inlineAmountInputRef.current;
+          if (target && document.activeElement === target) {
+            target.setSelectionRange(handled.nextCaret, handled.nextCaret);
+          }
+        });
+      }
     }
   };
 
@@ -400,8 +506,20 @@ export default function NoteLedgerEditor({
                   dir={editingDateText ? "ltr" : "rtl"}
                   value={editingDateText}
                   onChange={(e) => {
-                    setEditingDateText(e.target.value);
+                    const input = e.currentTarget;
+                    const selStart = input.selectionStart;
+                    const selEnd = input.selectionEnd;
+                    const normalized = toPersianDigits(input.value);
+                    setEditingDateText(normalized);
                     if (editingDateError) setEditingDateError(null);
+                    if (normalized !== input.value && selStart !== null && selEnd !== null) {
+                      requestAnimationFrame(() => {
+                        const target = inlineDateInputRef.current ?? input;
+                        if (document.activeElement === target) {
+                          target.setSelectionRange(selStart, selEnd);
+                        }
+                      });
+                    }
                   }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
@@ -491,7 +609,20 @@ export default function NoteLedgerEditor({
         <input
           type="text"
           value={draftTitle}
-          onChange={(e) => onTitleChange(e.target.value)}
+          onChange={(e) => {
+            const input = e.currentTarget;
+            const selStart = input.selectionStart;
+            const selEnd = input.selectionEnd;
+            const normalized = normalizeJalaliDatesInTitle(input.value);
+            onTitleChange(normalized);
+            if (normalized !== input.value && selStart !== null && selEnd !== null) {
+              requestAnimationFrame(() => {
+                if (document.activeElement === input) {
+                  input.setSelectionRange(selStart, selEnd);
+                }
+              });
+            }
+          }}
           onBlur={onTitleBlur}
           placeholder={
             isDebtMode
@@ -742,14 +873,27 @@ export default function NoteLedgerEditor({
             }}
           >
             <input
+              ref={quickAddDateInputRef}
               type="text"
               inputMode="text"
               dir={newDateRaw ? "ltr" : "rtl"}
               value={newDateRaw}
               onChange={(e) => {
-                setNewDateRaw(e.target.value);
+                const input = e.currentTarget;
+                const selStart = input.selectionStart;
+                const selEnd = input.selectionEnd;
+                const normalized = toPersianDigits(input.value);
+                setNewDateRaw(normalized);
                 if (dateError) setDateError(null);
                 if (entryError) setEntryError(null);
+                if (normalized !== input.value && selStart !== null && selEnd !== null) {
+                  requestAnimationFrame(() => {
+                    const target = quickAddDateInputRef.current ?? input;
+                    if (document.activeElement === target) {
+                      target.setSelectionRange(selStart, selEnd);
+                    }
+                  });
+                }
               }}
               placeholder={`امروز (${todayShamsiLabel})`}
               aria-label="تاریخ"
@@ -798,20 +942,19 @@ export default function NoteLedgerEditor({
               style={{ backgroundColor: inputBg, borderColor: borderHairline }}
             >
               <input
+                ref={newAmountInputRef}
                 type="text"
                 inputMode="text"
                 dir="ltr"
                 value={newAmountRaw}
-                onChange={(e) => {
-                  setNewAmountRaw(e.target.value);
-                  if (entryError) setEntryError(null);
-                }}
+                onChange={handleNewAmountChange}
+                onKeyDown={handleNewAmountKeyDown}
                 onBlur={() => {
                   if (evaluatedPreview !== null) {
-                    setNewAmountRaw(toPersianDigits(evaluatedPreview));
+                    setNewAmountRaw(formatAmountInputLive(String(evaluatedPreview)));
                   }
                 }}
-                placeholder="مبلغ (یا 3*150000)"
+                placeholder="مبلغ (یا 3*150,000)"
                 className="w-full min-w-0 h-full bg-transparent outline-none text-xs font-mono tabular-nums text-left"
                 style={{ color: fg }}
               />
@@ -835,8 +978,11 @@ export default function NoteLedgerEditor({
             {entryError ? (
               <span className="text-rose-400 font-medium">{entryError}</span>
             ) : (
-              <span className="text-indigo-400 font-mono tabular-nums">
-                محاسبه: = {formatToman(evaluatedPreview!)}
+              <span
+                className="font-mono tabular-nums opacity-85"
+                style={{ color: fgMuted }}
+              >
+                = {formatToman(evaluatedPreview!)}
               </span>
             )}
           </div>
@@ -963,34 +1109,37 @@ export default function NoteLedgerEditor({
                     </div>
 
                     {/* Amount (inline editable) */}
-                    <div className="col-span-4 sm:col-span-2 flex items-center justify-start sm:justify-end">
+                    <div className="col-span-4 sm:col-span-2 flex flex-col items-start sm:items-end">
                       {isEditingAmt ? (
-                        <input
-                          type="text"
-                          dir="ltr"
-                          autoFocus
-                          value={editingAmountText}
-                          onChange={(e) => setEditingAmountText(e.target.value)}
-                          onBlur={() => commitInlineAmount(item)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              commitInlineAmount(item);
-                            } else if (e.key === "Escape") {
-                              e.preventDefault();
-                              setEditingAmountId(null);
-                              setEditingAmountText("");
-                            }
-                          }}
-                          className="w-28 px-2 py-0.5 rounded-lg border border-indigo-500/50 bg-transparent outline-none text-xs font-mono tabular-nums text-left"
-                          style={{ color: fg }}
-                        />
+                        <>
+                          <input
+                            ref={inlineAmountInputRef}
+                            type="text"
+                            inputMode="text"
+                            dir="ltr"
+                            autoFocus
+                            value={editingAmountText}
+                            onChange={handleInlineAmountChange}
+                            onBlur={() => commitInlineAmount(item)}
+                            onKeyDown={(e) => handleInlineAmountKeyDown(e, item)}
+                            className="w-32 max-w-full px-2 py-0.5 rounded-lg border border-indigo-500/50 bg-transparent outline-none text-xs font-mono tabular-nums text-left"
+                            style={{ color: fg }}
+                          />
+                          {inlineEvaluatedPreview !== null && (
+                            <span
+                              className="mt-0.5 text-[10px] font-mono tabular-nums opacity-80"
+                              style={{ color: fgMuted }}
+                            >
+                              = {formatToman(inlineEvaluatedPreview)}
+                            </span>
+                          )}
+                        </>
                       ) : (
                         <button
                           type="button"
                           onClick={() => {
                             setEditingAmountId(item.id);
-                            setEditingAmountText(String(item.amount));
+                            setEditingAmountText(formatAmountInputLive(String(item.amount)));
                           }}
                           dir="ltr"
                           className={`text-xs font-mono tabular-nums font-bold cursor-text hover:underline ${
@@ -1109,32 +1258,35 @@ export default function NoteLedgerEditor({
                     </span>
 
                     {isEditingAmt ? (
-                      <input
-                        type="text"
-                        dir="ltr"
-                        autoFocus
-                        value={editingAmountText}
-                        onChange={(e) => setEditingAmountText(e.target.value)}
-                        onBlur={() => commitInlineAmount(item)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            commitInlineAmount(item);
-                          } else if (e.key === "Escape") {
-                            e.preventDefault();
-                            setEditingAmountId(null);
-                            setEditingAmountText("");
-                          }
-                        }}
-                        className="w-28 px-2 py-0.5 rounded-lg border border-indigo-500/50 bg-transparent outline-none text-xs font-mono tabular-nums text-left"
-                        style={{ color: fg }}
-                      />
+                      <div className="flex flex-col items-start sm:items-end min-w-0">
+                        <input
+                          ref={inlineAmountInputRef}
+                          type="text"
+                          inputMode="text"
+                          dir="ltr"
+                          autoFocus
+                          value={editingAmountText}
+                          onChange={handleInlineAmountChange}
+                          onBlur={() => commitInlineAmount(item)}
+                          onKeyDown={(e) => handleInlineAmountKeyDown(e, item)}
+                          className="w-32 max-w-full px-2 py-0.5 rounded-lg border border-indigo-500/50 bg-transparent outline-none text-xs font-mono tabular-nums text-left"
+                          style={{ color: fg }}
+                        />
+                        {inlineEvaluatedPreview !== null && (
+                          <span
+                            className="mt-0.5 text-[10px] font-mono tabular-nums opacity-80"
+                            style={{ color: fgMuted }}
+                          >
+                            = {formatToman(inlineEvaluatedPreview)}
+                          </span>
+                        )}
+                      </div>
                     ) : (
                       <button
                         type="button"
                         onClick={() => {
                           setEditingAmountId(item.id);
-                          setEditingAmountText(String(item.amount));
+                          setEditingAmountText(formatAmountInputLive(String(item.amount)));
                         }}
                         dir="ltr"
                         className={`text-xs font-mono tabular-nums font-bold cursor-text hover:underline ${

@@ -128,6 +128,21 @@ export function parseJalaliDateFromTitle(title: string): ParsedJalaliTitleDate |
   return null;
 }
 
+const JALALI_DATE_SEGMENT_IN_TITLE_REGEX =
+  /(^|[^0-9۰-۹٠-٩])((?:13|14|۱۳|۱۴|١٣|١٤)[0-9۰-۹٠-٩]{2}[\/\-][0-9۰-۹٠-٩]{1,2}(?:[\/\-][0-9۰-۹٠-٩]{1,2})?)(?![0-9۰-۹٠-٩])/g;
+
+/**
+ * Normalizes digits inside Jalali date segments (e.g. 1405/09/17, ۱۴۰۵-۹-۸) within a note title
+ * to Persian digits (۰-۹), leaving non-date English numbers like "HSK 1" or "504" untouched.
+ */
+export function normalizeJalaliDatesInTitle(title: string): string {
+  if (!title) return title ?? "";
+  return title.replace(
+    JALALI_DATE_SEGMENT_IN_TITLE_REGEX,
+    (_full, prefix: string, dateSegment: string) => `${prefix}${toPersianDigits(dateSegment)}`
+  );
+}
+
 export function isValidIsoGregorianDate(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const trimmed = value.trim();
@@ -347,14 +362,92 @@ export function sortNotes(notes: ReadonlyArray<Note>, mode: NoteSortMode = DEFAU
   return [...notes].sort((a, b) => compareNotesBySortMode(a, b, mode));
 }
 
+export function normalizeAmountChars(raw: string): string {
+  return normalizeDigits(String(raw ?? ""))
+    .replace(/[×✕]/g, "*")
+    .replace(/[÷]/g, "/")
+    .replace(/[−–—]/g, "-")
+    .replace(/٫/g, ".")
+    .replace(/[^0-9+\-*/().]/g, "");
+}
+
+/**
+ * Formats live user input for Toman amount fields:
+ * - Normalizes Persian (۰-۹) and Arabic (٠-٩) digits to ASCII (0-9)
+ * - Strips stray spaces, commas (,/٬/،), and unsupported characters while preserving simple math operators (+ - * / ( ))
+ * - Formats every contiguous integer digit group with `,` thousand separators every 3 digits from the right
+ */
+export function formatAmountInputLive(raw: string): string {
+  const cleaned = normalizeAmountChars(raw);
+  if (!cleaned) return "";
+  return cleaned.replace(
+    /(\.\d*)|(\d+)/g,
+    (_match, decPart: string | undefined, intPart: string | undefined) => {
+      if (decPart) return decPart;
+      if (!intPart) return "";
+      return intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    }
+  );
+}
+
+export function countMeaningfulAmountCharsBefore(rawValue: string, caretPos: number): number {
+  const clampedCaret = Math.max(0, Math.min(rawValue.length, caretPos));
+  return normalizeAmountChars(rawValue.slice(0, clampedCaret)).length;
+}
+
+export function getAmountCaretIndexForCount(formattedValue: string, targetCount: number): number {
+  if (targetCount <= 0) return 0;
+  let seen = 0;
+  for (let i = 0; i < formattedValue.length; i++) {
+    if (formattedValue[i] !== ",") {
+      seen += 1;
+      if (seen === targetCount) {
+        return i + 1;
+      }
+    }
+  }
+  return formattedValue.length;
+}
+
+export function applyAmountCommaBackspace(
+  currentValue: string,
+  selectionStart: number,
+  selectionEnd: number
+): { nextValue: string; nextCaret: number } | null {
+  if (selectionStart !== selectionEnd || selectionStart <= 0) return null;
+  const prevChar = currentValue[selectionStart - 1];
+  if (prevChar !== "," && prevChar !== "٬" && prevChar !== "،") {
+    return null;
+  }
+
+  let delIdx = selectionStart - 1;
+  while (
+    delIdx >= 0 &&
+    (currentValue[delIdx] === "," || currentValue[delIdx] === "٬" || currentValue[delIdx] === "،")
+  ) {
+    delIdx -= 1;
+  }
+
+  if (delIdx < 0) {
+    const nextValue = formatAmountInputLive(currentValue.slice(selectionStart));
+    return { nextValue, nextCaret: 0 };
+  }
+
+  const meaningfulBeforeDeleted = countMeaningfulAmountCharsBefore(currentValue, delIdx);
+  const rawNext = currentValue.slice(0, delIdx) + currentValue.slice(selectionStart);
+  const nextValue = formatAmountInputLive(rawNext);
+  const nextCaret = getAmountCaretIndexForCount(nextValue, meaningfulBeforeDeleted);
+  return { nextValue, nextCaret };
+}
+
 /**
  * Safe recursive-descent evaluator for Toman amounts and simple arithmetic
- * like "3*150000", "۱۲۰,۰۰۰ + ۳۰,۰۰۰", "(100000+50000)*2".
- * Never uses eval or Function.
+ * like "3*150,000", "۱۲۰,۰۰۰ + ۳۰,۰۰۰", "(100000+50000)*2".
+ * Strips all commas (,/٬/،) and whitespace before evaluating. Never uses eval or Function.
  */
 export function evaluateAmountExpression(raw: string): number | null {
   if (typeof raw !== "string") return null;
-  let expr = normalizeDigits(raw)
+  const expr = normalizeDigits(raw)
     .replace(/[،٬,_]/g, "")
     .replace(/[×✕]/g, "*")
     .replace(/[÷]/g, "/")
@@ -450,6 +543,8 @@ export function evaluateAmountExpression(raw: string): number | null {
   const rounded = Math.round(result);
   return rounded > 0 ? rounded : null;
 }
+
+export const parseAmountExpression = evaluateAmountExpression;
 
 export function formatTomanNumber(amount: number): string {
   const safe = Number.isFinite(amount) ? Math.round(Math.abs(amount)) : 0;

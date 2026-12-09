@@ -83,6 +83,7 @@ import {
   formatToman,
   getEffectiveNoteSortMode,
   getRootNotesSortMode,
+  normalizeJalaliDatesInTitle,
   normalizeNoteType,
   setRootNotesSortMode,
   sortNotes,
@@ -287,7 +288,9 @@ export default function NotesView({
   const activeNote = notes.find((n) => n.id === activeNoteId) || null;
 
   // Local draft state for zero-lag typing & sync protection
-  const [draftTitle, setDraftTitle] = useState(() => activeNote?.title ?? "");
+  const [draftTitle, setDraftTitle] = useState(() =>
+    normalizeJalaliDatesInTitle(activeNote?.title ?? "")
+  );
   const [draftContent, setDraftContent] = useState(() => activeNote?.content ?? "");
   const [draftNoteType, setDraftNoteType] = useState<NoteType>(
     () => activeNote?.note_type ?? "text"
@@ -769,9 +772,10 @@ export default function NotesView({
       : [];
 
     const switchedNote = loadedNoteIdRef.current !== activeNote.id;
+    const normalizedIncomingTitle = normalizeJalaliDatesInTitle(activeNote.title);
     if (switchedNote) {
       loadedNoteIdRef.current = activeNote.id;
-      draftTitleRef.current = activeNote.title;
+      draftTitleRef.current = normalizedIncomingTitle;
       draftContentRef.current = activeNote.content;
       draftNoteTypeRef.current = incomingType;
       draftLedgerItemsRef.current = incomingLedger;
@@ -781,16 +785,16 @@ export default function NotesView({
       };
       timerSelectionRef.current = null;
       setIsTimerModalOpen(false);
-      setDraftTitle(activeNote.title);
+      setDraftTitle(normalizedIncomingTitle);
       setDraftContent(activeNote.content);
       setDraftNoteType(incomingType);
       setDraftLedgerItems(incomingLedger);
       isDirtyRef.current = false;
       setSaveStatus("saved");
     } else if (!isDirtyRef.current) {
-      if (draftTitleRef.current !== activeNote.title) {
-        draftTitleRef.current = activeNote.title;
-        setDraftTitle(activeNote.title);
+      if (draftTitleRef.current !== normalizedIncomingTitle) {
+        draftTitleRef.current = normalizedIncomingTitle;
+        setDraftTitle(normalizedIncomingTitle);
       }
       if (draftContentRef.current !== activeNote.content) {
         draftContentRef.current = activeNote.content;
@@ -1872,12 +1876,12 @@ export default function NotesView({
     setContextMenu(null);
     setRenamingFolderId(null);
     setRenamingNoteId(note.id);
-    setRenamingNoteTitle(note.title);
+    setRenamingNoteTitle(normalizeJalaliDatesInTitle(note.title));
   };
 
   const handleConfirmRenameNote = () => {
     if (!renamingNoteId) return;
-    const trimmed = renamingNoteTitle.trim();
+    const trimmed = normalizeJalaliDatesInTitle(renamingNoteTitle).trim();
     onUpdate(renamingNoteId, { title: trimmed || "بدون عنوان" });
     setRenamingNoteId(null);
     setRenamingNoteTitle("");
@@ -3270,7 +3274,21 @@ export default function NotesView({
                                   ref={mainRenameNoteInputRef}
                                   type="text"
                                   value={renamingNoteTitle}
-                                  onChange={(e) => setRenamingNoteTitle(e.target.value)}
+                                  onChange={(e) => {
+                                    const input = e.currentTarget;
+                                    const selStart = input.selectionStart;
+                                    const selEnd = input.selectionEnd;
+                                    const normalized = normalizeJalaliDatesInTitle(input.value);
+                                    setRenamingNoteTitle(normalized);
+                                    if (normalized !== input.value && selStart !== null && selEnd !== null) {
+                                      requestAnimationFrame(() => {
+                                        const target = mainRenameNoteInputRef.current ?? input;
+                                        if (document.activeElement === target) {
+                                          target.setSelectionRange(selStart, selEnd);
+                                        }
+                                      });
+                                    }
+                                  }}
                                   onKeyDown={(e) => {
                                     if (e.key === "Enter") {
                                       e.preventDefault();
@@ -3311,7 +3329,7 @@ export default function NotesView({
                                   className={`truncate ${note.is_bold ? "font-bold" : "font-medium"}`}
                                   style={{ color: fg }}
                                 >
-                                  {note.title || "بدون عنوان"}
+                                  {normalizeJalaliDatesInTitle(note.title) || "بدون عنوان"}
                                 </span>
                                 {note.is_pinned && (
                                   <Pin
@@ -3699,7 +3717,21 @@ export default function NotesView({
                                 ref={mainRenameNoteInputRef}
                                 type="text"
                                 value={renamingNoteTitle}
-                                onChange={(e) => setRenamingNoteTitle(e.target.value)}
+                                onChange={(e) => {
+                                  const input = e.currentTarget;
+                                  const selStart = input.selectionStart;
+                                  const selEnd = input.selectionEnd;
+                                  const normalized = normalizeJalaliDatesInTitle(input.value);
+                                  setRenamingNoteTitle(normalized);
+                                  if (normalized !== input.value && selStart !== null && selEnd !== null) {
+                                    requestAnimationFrame(() => {
+                                      const target = mainRenameNoteInputRef.current ?? input;
+                                      if (document.activeElement === target) {
+                                        target.setSelectionRange(selStart, selEnd);
+                                      }
+                                    });
+                                  }
+                                }}
                                 onKeyDown={(e) => {
                                   if (e.key === "Enter") {
                                     e.preventDefault();
@@ -3723,7 +3755,7 @@ export default function NotesView({
                             </div>
                           ) : (
                             <div className="text-xs font-bold truncate" style={{ color: fg }}>
-                              {note.title || "بدون عنوان"}
+                              {normalizeJalaliDatesInTitle(note.title) || "بدون عنوان"}
                             </div>
                           )}
 
@@ -4127,7 +4159,20 @@ export default function NotesView({
                   <input
                     type="text"
                     value={draftTitle}
-                    onChange={(e) => updateDraftTitle(e.target.value)}
+                    onChange={(e) => {
+                      const input = e.currentTarget;
+                      const selStart = input.selectionStart;
+                      const selEnd = input.selectionEnd;
+                      const normalized = normalizeJalaliDatesInTitle(input.value);
+                      updateDraftTitle(normalized);
+                      if (normalized !== input.value && selStart !== null && selEnd !== null) {
+                        requestAnimationFrame(() => {
+                          if (document.activeElement === input) {
+                            input.setSelectionRange(selStart, selEnd);
+                          }
+                        });
+                      }
+                    }}
                     onBlur={() => flushDraft(false)}
                     placeholder="عنوان یادداشت..."
                     className={`w-full bg-transparent font-bold outline-none border-b pb-2.5 tracking-tight ${
